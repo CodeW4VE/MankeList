@@ -32,16 +32,18 @@ public class ArrangeScreen extends Screen {
 	private String filter = "";
 	private EditBox search;
 	private int page = 0;
+	private String listName = "";
 
 	public ArrangeScreen(Screen parent) {
 		super(Component.translatable("screen.mankelist.arrange"));
 		this.parent = parent;
 		MaterialListPayload list = ClientListState.getList();
 		if (list != null) {
+			listName = list.listName();
 			for (MaterialListPayload.Entry e : list.entries()) {
 				labels.put(e.id(), e.display());
 			}
-			for (String id : cfg.customOrder) {
+			for (String id : cfg.orderFor(listName)) {
 				if (labels.containsKey(id)) {
 					order.add(id);
 				}
@@ -171,7 +173,7 @@ public class ArrangeScreen extends Screen {
 	@Override
 	public void onClose() {
 		if (!order.isEmpty()) {
-			cfg.customOrder = new ArrayList<>(order);
+			cfg.customOrders.put(listName, new ArrayList<>(order));
 			cfg.sortMode = MankeListConfig.SortMode.CUSTOM;
 		}
 		cfg.save();

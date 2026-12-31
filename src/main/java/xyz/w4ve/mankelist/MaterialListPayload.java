@@ -29,10 +29,29 @@ public record MaterialListPayload(String listName, List<Entry> entries) implemen
 	 * @param claim    who is farming it ("" = nobody); only travels on v2
 	 * @param stocked  units already delivered to a stocking area; only travels on v2
 	 * @param gathered units the farmer reported having so far (/ml have); only travels on v2
+	 * @param parts    who has which share (see {@link Claims}); travels in {@link ListInfoPayload}
 	 */
-	public record Entry(String id, String display, int count, boolean done, String claim, int stocked, int gathered) {
+	public record Entry(String id, String display, int count, boolean done, String claim, int stocked, int gathered,
+			List<Claims.Part> parts) {
+		public Entry(String id, String display, int count, boolean done, String claim, int stocked, int gathered) {
+			this(id, display, count, done, claim, stocked, gathered,
+					claim.isEmpty() ? List.of() : List.of(new Claims.Part(claim, count, gathered)));
+		}
+
 		public Entry(String id, String display, int count, boolean done) {
 			this(id, display, count, done, "", 0, 0);
+		}
+
+		/**
+		 * How much is still up for grabs. What is in the chests most likely
+		 * came from whoever claimed it, so the two are not added up.
+		 */
+		public int free() {
+			return this.done ? 0 : Math.min(Claims.free(this.count, this.parts, null), Math.max(0, this.count - this.stocked));
+		}
+
+		public Entry withParts(List<Claims.Part> shares) {
+			return new Entry(this.id, this.display, this.count, this.done, this.claim, this.stocked, this.gathered, shares);
 		}
 	}
 

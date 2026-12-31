@@ -58,7 +58,8 @@ public final class SchemlistState {
 								b.has("done") && b.get("done").getAsBoolean(),
 								b.has("claim") && !b.get("claim").isJsonNull() ? b.get("claim").getAsString() : "",
 								b.has("stocked") ? b.get("stocked").getAsInt() : 0,
-								b.has("gathered") ? b.get("gathered").getAsInt() : 0));
+								b.has("gathered") ? b.get("gathered").getAsInt() : 0,
+								Claims.read(b)));
 					}
 				}
 				out.add(new MaterialListPayload(name, entries));
@@ -68,6 +69,20 @@ public final class SchemlistState {
 			MankeList.LOGGER.warn("[MankeList] unreadable state file ({}), sending an empty list", e.toString());
 			return List.of();
 		}
+	}
+
+	/** Active lists that come from a shared schematic: name → Syncmatica hash. */
+	public static java.util.Map<String, String> readActiveHashes(Path statePath) {
+		java.util.Map<String, String> out = new java.util.LinkedHashMap<>();
+		JsonObject root = StateStore.readRoot(statePath);
+		JsonObject lists = root.getAsJsonObject("lists");
+		for (String name : StateStore.activeNames(root)) {
+			JsonElement hash = lists.has(name) ? lists.getAsJsonObject(name).get("syncHash") : null;
+			if (hash != null && hash.isJsonPrimitive()) {
+				out.put(name, hash.getAsString().toLowerCase(java.util.Locale.ROOT));
+			}
+		}
+		return out;
 	}
 
 	public static MaterialListPayload empty() {

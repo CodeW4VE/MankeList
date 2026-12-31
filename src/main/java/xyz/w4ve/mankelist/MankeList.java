@@ -56,6 +56,7 @@ public class MankeList implements ModInitializer {
 	private boolean promptsEnabled;
 	private int scanTicks;
 	private long promptCooldownMs;
+	private boolean anyoneCanOpenShared;
 
 	// Watcher state
 	private long lastMtime = Long.MIN_VALUE;
@@ -77,6 +78,11 @@ public class MankeList implements ModInitializer {
 	private int stockScanTicks;
 	private int stockTickCounter = 0;
 
+	// How much of each shared schematic is already built
+	private BuildProgress build;
+	private int buildScanSeconds;
+	private Map<String, String> hashes = Map.of();
+
 	// Built-in Discord board (webhook); inert without a URL in the config
 	private DiscordWebhook webhook;
 
@@ -85,10 +91,13 @@ public class MankeList implements ModInitializer {
 		INSTANCE = this;
 		PayloadTypeRegistry.playS2C().register(MaterialListPayload.TYPE, MaterialListPayload.CODEC);
 		PayloadTypeRegistry.playS2C().register(MaterialListsPayload.TYPE, MaterialListsPayload.CODEC);
+		PayloadTypeRegistry.playS2C().register(OpenListPayload.TYPE, OpenListPayload.CODEC);
+		PayloadTypeRegistry.playS2C().register(ListInfoPayload.TYPE, ListInfoPayload.CODEC);
 
 		loadServerConfig();
 		loadFollowers();
 		this.stockAreas = new StockAreas(FabricLoader.getInstance().getConfigDir().resolve("mankelist-stockareas.json"));
+		this.build = new BuildProgress(FabricLoader.getInstance().getConfigDir().resolve("mankelist-build.json"), this.buildScanSeconds);
 		this.webhook = new DiscordWebhook(this.webhookUrl,
 				FabricLoader.getInstance().getConfigDir().resolve("mankelist-webhook.json"));
 		if (this.webhook.enabled()) {
@@ -111,6 +120,12 @@ public class MankeList implements ModInitializer {
 		ServerTickEvents.END_SERVER_TICK.register(this::scanInventories);
 		ServerTickEvents.END_SERVER_TICK.register(this::scanStockAreas);
 		ServerTickEvents.END_SERVER_TICK.register(server -> this.webhook.tick());
+		ServerTickEvents.END_SERVER_TICK.register(server -> {
+			if (this.buildScanSeconds > 0 && this.build.tick(server, this.hashes)) {
+				PlayerLookup.all(server).forEach(this::sendInfoTo);
+			}
+		});
+		ServerLifecycleEvents.SERVER_STOPPING.register(server -> this.build.save());
 	}
 
 	/**
@@ -188,18 +203,13 @@ public class MankeList implements ModInitializer {
 		}
 		this.stockTickCounter = 0;
 
-		Map<String, Integer> counts = this.stockAreas.scan(server);
-		if (counts == null) {
-			return; // unloaded area: touch nothing
-		}
-
-		// Anything different from what the active lists already know?
+		StockAreas.Scan scan = this.stockAreas.scan(server);
+		Map<String, Map<String, Integer>> stock = shareStock(scan);
 		boolean changed = false;
 		for (MaterialListPayload list : this.current) {
 			for (MaterialListPayload.Entry e : list.entries()) {
-				if (e.stocked() != counts.getOrDefault(e.id(), 0)) {
+				if (e.stocked() != stock.get(list.listName()).getOrDefault(e.id(), 0)) {
 					changed = true;
-					break;
 				}
 			}
 		}
@@ -211,7 +221,7 @@ public class MankeList implements ModInitializer {
 			com.google.gson.JsonObject root = StateStore.readRoot(this.statePath);
 			com.google.gson.JsonObject lists = root.getAsJsonObject("lists");
 			for (String name : StateStore.activeNames(root)) {
-				if (lists == null || !lists.has(name)) {
+				if (lists == null || !lists.has(name) || !stock.containsKey(name)) {
 					continue;
 				}
 				com.google.gson.JsonArray blocks = lists.getAsJsonObject(name).getAsJsonArray("blocks");
@@ -220,7 +230,7 @@ public class MankeList implements ModInitializer {
 				}
 				for (com.google.gson.JsonElement el : blocks) {
 					com.google.gson.JsonObject b = el.getAsJsonObject();
-					int stocked = counts.getOrDefault(b.get("id").getAsString(), 0);
+					int stocked = stock.get(name).getOrDefault(b.get("id").getAsString(), 0);
 					if (stocked > 0) {
 						b.add("stocked", new com.google.gson.JsonPrimitive(stocked));
 					} else {
@@ -233,6 +243,37 @@ public class MankeList implements ModInitializer {
 		} catch (Exception e) {
 			LOGGER.warn("[MankeList] could not update stocked amounts in the state file", e);
 		}
+	}
+
+	/**
+	 * Splits what is in the chests between the active lists, so the same
+	 * shulker is not counted as delivered in every one of them. The chests of a
+	 * list are only for that list; the shared ones fill the lists in order,
+	 * each up to what it needs. A material already checked off takes nothing.
+	 */
+	private Map<String, Map<String, Integer>> shareStock(StockAreas.Scan scan) {
+		Map<String, Integer> shared = new HashMap<>(scan.byList().getOrDefault("", Map.of()));
+		Map<String, Map<String, Integer>> out = new HashMap<>();
+		for (MaterialListPayload list : this.current) {
+			Map<String, Integer> own = scan.byList().getOrDefault(list.listName(), Map.of());
+			Map<String, Integer> mine = new HashMap<>();
+			for (MaterialListPayload.Entry e : list.entries()) {
+				int got = Math.min(e.count(), own.getOrDefault(e.id(), 0));
+				if (!e.done()) {
+					int more = Math.min(e.count() - got, shared.getOrDefault(e.id(), 0));
+					shared.merge(e.id(), -more, Integer::sum);
+					got += more;
+				}
+				if (!scan.complete()) {
+					got = Math.max(got, e.stocked()); // some chest was never seen: do not take back what was counted
+				}
+				if (got > 0) {
+					mine.put(e.id(), got);
+				}
+			}
+			out.put(list.listName(), mine);
+		}
+		return out;
 	}
 
 	public boolean isFollowing(UUID id) {
@@ -254,6 +295,7 @@ public class MankeList implements ModInitializer {
 			this.followers.remove(id);
 		}
 		saveFollowers();
+		sendInfoTo(player);
 		return true;
 	}
 
@@ -328,14 +370,22 @@ public class MankeList implements ModInitializer {
 		}
 		this.lastMtime = mtime;
 
-		java.util.List<MaterialListPayload> fresh = SchemlistState.readActiveLists(this.statePath);
-		if (Objects.equals(fresh, this.current)) {
+		java.util.List<MaterialListPayload> before = this.current;
+		readState();
+		if (Objects.equals(before, this.current)) {
 			return;
 		}
-		this.current = fresh;
 		LOGGER.info("[MankeList] state changed, broadcasting {} list(s): {}",
-				fresh.size(), fresh.stream().map(MaterialListPayload::listName).toList());
+				this.current.size(), this.current.stream().map(MaterialListPayload::listName).toList());
+		broadcast(server);
+	}
 
+	private void readState() {
+		this.current = SchemlistState.readActiveLists(this.statePath);
+		this.hashes = SchemlistState.readActiveHashes(this.statePath);
+	}
+
+	private void broadcast(MinecraftServer server) {
 		for (ServerPlayer player : PlayerLookup.all(server)) {
 			sendListsTo(player);
 		}
@@ -353,6 +403,59 @@ public class MankeList implements ModInitializer {
 		} else if (ServerPlayNetworking.canSend(player, MaterialListPayload.TYPE)) {
 			ServerPlayNetworking.send(player, this.current.isEmpty() ? SchemlistState.empty() : this.current.get(0));
 		}
+		sendInfoTo(player);
+	}
+
+	/** Shares, build progress and drop-off chests, for clients with the menu (1.1+). */
+	private void sendInfoTo(ServerPlayer player) {
+		if (!ServerPlayNetworking.canSend(player, ListInfoPayload.TYPE)) {
+			return;
+		}
+		java.util.List<ListInfoPayload.Info> infos = new java.util.ArrayList<>();
+		for (MaterialListPayload list : this.current) {
+			infos.add(new ListInfoPayload.Info(list.listName(),
+					list.entries().stream().filter(e -> !e.parts().isEmpty())
+							.map(e -> new ListInfoPayload.Shares(e.id(), e.parts())).toList(),
+					this.build.zones(list.listName()),
+					this.stockAreas.forList(list.listName()).stream().map(StockAreas.Area::where).toList()));
+		}
+		ServerPlayNetworking.send(player, new ListInfoPayload(isFollowing(player.getUUID()), infos));
+	}
+
+	public BuildProgress build() {
+		return this.build;
+	}
+
+	/** The file of a schematic shared through Syncmatica, or null when the server does not have it. */
+	static Path syncmaticFile(String hash) {
+		for (Path dir : new Path[]{INSTANCE.importDir, Path.of("syncmatics").toAbsolutePath().normalize()}) {
+			Path file = dir.resolve(hash + ".litematic").normalize();
+			if (file.startsWith(dir) && Files.isRegularFile(file)) {
+				return file;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Asks the player's client to open the checklist on {@code listName}.
+	 * False when the client does not run MankeList (nothing to open).
+	 */
+	public boolean openChecklistFor(ServerPlayer player, String listName) {
+		if (!ServerPlayNetworking.canSend(player, OpenListPayload.TYPE)) {
+			return false;
+		}
+		ServerPlayNetworking.send(player, new OpenListPayload(listName));
+		return true;
+	}
+
+	/**
+	 * Whether /ml open lets anyone turn a schematic that is ALREADY shared
+	 * through Syncmatica into a list (default true: sharing it was the hard
+	 * part). False = only ops; /ml import of loose files is always op-only.
+	 */
+	public boolean anyoneCanOpenShared() {
+		return this.anyoneCanOpenShared;
 	}
 
 	/** The active lists as the server knows them right now. */
@@ -378,18 +481,16 @@ public class MankeList implements ModInitializer {
 			this.lastMtime = Files.exists(this.statePath) ? Files.getLastModifiedTime(this.statePath).toMillis() : -1L;
 		} catch (Exception ignored) {
 		}
-		this.current = SchemlistState.readActiveLists(this.statePath);
-		for (ServerPlayer player : PlayerLookup.all(server)) {
-			sendListsTo(player);
-		}
-		this.webhook.push(this.current);
+		readState();
+		broadcast(server);
 	}
 
 	/**
 	 * config/mankelist-server.json: statePath + pollSeconds (watcher),
 	 * promptsEnabled/scanSeconds/promptCooldownSeconds (Manke's prompt),
-	 * importDir (/ml import), stockScanSeconds (stocking areas) and
-	 * discordWebhookUrl (built-in board). Missing fields = defaults (nullable
+	 * importDir (/ml import), stockScanSeconds (stocking areas),
+	 * buildScanSeconds (progress of the build, 0 = off),
+	 * discordWebhookUrl (built-in board) and anyoneCanOpenShared (/ml open). Missing fields = defaults (nullable
 	 * wrappers keep old configs valid). Default paths: if the legacy
 	 * schemlist/MCDR layout is already present it is reused, otherwise
 	 * everything lives inside the server's own config/ and a "schematics"
@@ -407,6 +508,8 @@ public class MankeList implements ModInitializer {
 		int scanSeconds = 30;
 		int cooldownSeconds = 600;
 		int stockScanSeconds = 60;
+		boolean openShared = true;
+		int buildSeconds = 60;
 		try {
 			if (Files.exists(cfgPath)) {
 				try (Reader r = Files.newBufferedReader(cfgPath, StandardCharsets.UTF_8)) {
@@ -420,6 +523,8 @@ public class MankeList implements ModInitializer {
 						if (c.scanSeconds != null && c.scanSeconds > 0) scanSeconds = c.scanSeconds;
 						if (c.promptCooldownSeconds != null && c.promptCooldownSeconds > 0) cooldownSeconds = c.promptCooldownSeconds;
 						if (c.stockScanSeconds != null && c.stockScanSeconds > 0) stockScanSeconds = c.stockScanSeconds;
+						if (c.buildScanSeconds != null && c.buildScanSeconds >= 0) buildSeconds = c.buildScanSeconds;
+						if (c.anyoneCanOpenShared != null) openShared = c.anyoneCanOpenShared;
 					}
 				}
 			} else {
@@ -432,6 +537,8 @@ public class MankeList implements ModInitializer {
 				c.scanSeconds = scanSeconds;
 				c.promptCooldownSeconds = cooldownSeconds;
 				c.stockScanSeconds = stockScanSeconds;
+				c.anyoneCanOpenShared = openShared;
+				c.buildScanSeconds = buildSeconds;
 				Files.createDirectories(cfgPath.getParent());
 				try (Writer w = Files.newBufferedWriter(cfgPath, StandardCharsets.UTF_8)) {
 					GSON.toJson(c, w);
@@ -453,6 +560,8 @@ public class MankeList implements ModInitializer {
 		this.scanTicks = scanSeconds * 20;
 		this.promptCooldownMs = cooldownSeconds * 1000L;
 		this.stockScanTicks = stockScanSeconds * 20;
+		this.anyoneCanOpenShared = openShared;
+		this.buildScanSeconds = buildSeconds;
 		LOGGER.info("[MankeList] state: {} (poll {}s, prompts {} every {}s, cooldown {}s)",
 				this.statePath, pollSeconds, prompts ? "ON" : "OFF", scanSeconds, cooldownSeconds);
 	}
@@ -466,5 +575,7 @@ public class MankeList implements ModInitializer {
 		Integer scanSeconds;
 		Integer promptCooldownSeconds;
 		Integer stockScanSeconds;
+		Boolean anyoneCanOpenShared;
+		Integer buildScanSeconds;
 	}
 }

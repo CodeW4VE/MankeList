@@ -4,14 +4,19 @@ La referencia completa. Para saber qué hace el mod y cómo instalarlo, está el
 
 ## Comandos
 
-Para todos: `/ml status`, `/ml check`, `/ml uncheck`, `/ml claim`,
+Para todos: `/ml` (el menú; sin el mod sale en el chat con botones),
+`/ml take <cantidad> <material>` (tomar una parte: `320`, `10st`, `5sb`, `2k`
+o `all`), `/ml mine` (lo tuyo), `/ml raw` (lo que falta como materia prima),
+`/ml progress` (cuánto hay construido, por zona), `/ml open <schematic>` (la
+lista de un schematic compartido por Syncmatica), `/ml status`, `/ml check`, `/ml uncheck`, `/ml claim`,
 `/ml have <cantidad> <material>` (progreso parcial: "llevo 5.000 azaleas", te
 claimea el material y suma a las barras), `/ml unclaim`, `/ml follow`,
 `/ml unfollow`, `/ml stock` (reporte compacto de lo ya guardado), `/ml lists`.
 
 Para OPs (nivel 2): `/ml import`, `/ml load` (relee el archivo, **resetea
 checks**), `/ml switch` (reactiva una lista guardada **conservando el
-progreso**), `/ml unload`, `/ml reset [lista]`, `/ml stockarea add/list/clear`.
+progreso**), `/ml unload`, `/ml reset [lista]`, `/ml stockarea add <x1 y1 z1> <x2 y2 z2> [lista]`,
+`/ml stockarea list/remove <número>/clear`.
 
 Puede haber varias listas activas a la vez; si un material está en más de
 una, se desambigua como `lista/material` (ej. `/ml check xpfarm/hopper`); el

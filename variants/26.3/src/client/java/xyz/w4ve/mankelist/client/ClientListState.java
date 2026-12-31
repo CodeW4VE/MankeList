@@ -23,6 +23,8 @@ public final class ClientListState {
 	// the v1 channel. The HUD shows the FOCUSED one and a key cycles them.
 	private static java.util.List<MaterialListPayload> lists = java.util.List.of();
 	private static int focus = 0;
+	// Bumped on every update from the server, so open screens know to redraw
+	private static int version = 0;
 
 	private static final Map<String, Integer> carried = new HashMap<>();
 	private static long lastCountTime = 0;
@@ -50,6 +52,84 @@ public final class ClientListState {
 			}
 		}
 		lastCountTime = 0; // force a recount next frame
+		version++;
+	}
+
+	private static boolean following = false;
+	private static Map<String, xyz.w4ve.mankelist.ListInfoPayload.Info> infos = Map.of();
+
+	/** Server 1.1+: shares, build progress and drop-off chests of the lists that just arrived. */
+	public static void setInfo(xyz.w4ve.mankelist.ListInfoPayload payload) {
+		following = payload.following();
+		Map<String, xyz.w4ve.mankelist.ListInfoPayload.Info> fresh = new HashMap<>();
+		payload.lists().forEach(i -> fresh.put(i.listName(), i));
+		infos = fresh;
+		lists = lists.stream().map(list -> {
+			xyz.w4ve.mankelist.ListInfoPayload.Info info = fresh.get(list.listName());
+			if (info == null) {
+				return list;
+			}
+			Map<String, java.util.List<xyz.w4ve.mankelist.Claims.Part>> shares = new HashMap<>();
+			info.shares().forEach(s -> shares.put(s.id(), s.parts()));
+			return new MaterialListPayload(list.listName(), list.entries().stream()
+					.map(e -> e.withParts(shares.getOrDefault(e.id(), java.util.List.of()))).toList());
+		}).toList();
+		version++;
+	}
+
+	/** Extra data of the focused list; null on an older server. */
+	public static xyz.w4ve.mankelist.ListInfoPayload.Info info() {
+		MaterialListPayload list = getList();
+		return list == null ? null : infos.get(list.listName());
+	}
+
+	public static boolean following() {
+		return following;
+	}
+
+	/** Shares of a material can only be taken on a 1.1+ server. */
+	public static boolean serverHasShares() {
+		return !infos.isEmpty();
+	}
+
+	public static String me() {
+		net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+		return mc.player == null ? "" : mc.player.getGameProfile().name();
+	}
+
+	/** Forgets everything on disconnect. */
+	public static void clear() {
+		infos = Map.of();
+		following = false;
+		setLists(null);
+	}
+
+	/** Changes on every list update from the server. */
+	public static int version() {
+		return version;
+	}
+
+	/** All active lists, in the server's order. */
+	public static java.util.List<MaterialListPayload> lists() {
+		return lists;
+	}
+
+	/** Moves the focus to the list called {@code name}; false when it is not active. */
+	public static boolean focusOn(String name) {
+		for (int i = 0; i < lists.size(); i++) {
+			if (lists.get(i).listName().equals(name)) {
+				focus = i;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Moves the focus back one list (the checklist's ◀). */
+	public static void cycleFocusBack() {
+		if (lists.size() > 1) {
+			focus = (focusIndex() - 1 + lists.size()) % lists.size();
+		}
 	}
 
 	/** The focused list; null when none is active (HUD hidden). */

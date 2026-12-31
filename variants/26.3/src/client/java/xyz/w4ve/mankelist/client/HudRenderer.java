@@ -65,10 +65,11 @@ public final class HudRenderer {
 		if (!cfg.showCompleted) {
 			entries.removeIf(MaterialListPayload.Entry::done);
 		}
-		if (cfg.sortMode == MankeListConfig.SortMode.CUSTOM && !cfg.customOrder.isEmpty()) {
+		List<String> customOrder = cfg.orderFor(list.listName());
+		if (cfg.sortMode == MankeListConfig.SortMode.CUSTOM && !customOrder.isEmpty()) {
 			Map<String, Integer> idx = new HashMap<>();
-			for (int i = 0; i < cfg.customOrder.size(); i++) {
-				idx.put(cfg.customOrder.get(i), i);
+			for (int i = 0; i < customOrder.size(); i++) {
+				idx.put(customOrder.get(i), i);
 			}
 			entries.sort(Comparator.comparingInt(e -> idx.getOrDefault(e.id(), Integer.MAX_VALUE)));
 		} else {
@@ -127,8 +128,10 @@ public final class HudRenderer {
 			maxCount = Math.max(maxCount, font.width(countStrs[i]));
 		}
 
-		int width = maxName + maxCount + 12;
-		int height = 10 /* titulo */ + 5 /* barra */ + shown * lineHeight + (hidden > 0 ? 10 : 0) + PAD * 2;
+		// Until the menu was opened once, say how to get there
+		String hint = cfg.menuSeen ? "" : net.minecraft.network.chat.Component.translatable("hud.mankelist.menu_hint").getString();
+		int width = Math.max(maxName + maxCount + 12, font.width(hint) + PAD * 2);
+		int height = 10 /* title */ + 5 /* bar */ + shown * lineHeight + (hidden > 0 ? 10 : 0) + (hint.isEmpty() ? 0 : 11) + PAD * 2;
 
 		// Position by corner (in already-scaled coords)
 		int sw = (int) (g.guiWidth() / scale);
@@ -175,12 +178,16 @@ public final class HudRenderer {
 
 		if (hidden > 0) {
 			g.text(font, "+" + hidden + " more...", tx + iconSpace, ty + 1, MORE_COLOR, false);
+			ty += 10;
+		}
+		if (!hint.isEmpty()) {
+			g.text(font, hint, tx, ty + 2, PARTIAL_COLOR, false);
 		}
 
 		g.pose().popMatrix();
 	}
 
-	private static String name(MaterialListPayload.Entry e) {
+	static String name(MaterialListPayload.Entry e) {
 		String display = ClientListState.iconFor(e.id()).getHoverName().getString();
 		// An unresolved id (barrier icon) falls back to the stored display name
 		return "Barrier".equals(display) && !e.display().isEmpty() ? e.display() : display;

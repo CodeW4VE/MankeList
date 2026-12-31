@@ -13,7 +13,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * HUD configuration, persisted in {@code config/mankelist.json}.
@@ -38,18 +40,32 @@ public final class MankeListConfig {
 	public int maxLines = 10;
 	/** Also show already-checked materials (with their green ✓). */
 	public boolean showCompleted = true;
+	/** The menu was opened once: the HUD no longer says how to get to it. */
+	public boolean menuSeen = false;
 	/** Count what you carry (inventory + shulkers + bundles) per material. */
 	public boolean inventoryCount = true;
 	/** Pending on top, checked at the bottom (ignored in CUSTOM order). */
 	public boolean sortByMissing = true;
 	/** List order: by amount (desc/asc) or custom (ArrangeScreen). */
 	public SortMode sortMode = SortMode.HIGH_TO_LOW;
-	/** Custom order: material ids in the order the player chose. */
-	public List<String> customOrder = new ArrayList<>();
+	/**
+	 * Custom order PER LIST: list name → material ids in the order the player
+	 * chose. A list without its own order uses the normal one, so a new list
+	 * never inherits the arrangement of an old one.
+	 */
+	public Map<String, List<String>> customOrders = new HashMap<>();
+	/** Before 1.0.1 one order was shared by every list; dropped on load. */
+	public List<String> customOrder = null;
 	/** Semi-transparent dark background behind the HUD. */
 	public boolean background = true;
 	/** Item icons at the left of each line. */
 	public boolean showIcons = true;
+
+	/** The custom order of this list (empty = none). */
+	public List<String> orderFor(String listName) {
+		List<String> order = customOrders.get(listName == null ? "" : listName);
+		return order == null ? List.of() : order;
+	}
 
 	private static MankeListConfig instance;
 
@@ -77,7 +93,8 @@ public final class MankeListConfig {
 		}
 		if (instance.corner == null) instance.corner = Corner.TOP_RIGHT;
 		if (instance.sortMode == null) instance.sortMode = SortMode.HIGH_TO_LOW;
-		if (instance.customOrder == null) instance.customOrder = new ArrayList<>();
+		if (instance.customOrders == null) instance.customOrders = new HashMap<>();
+		instance.customOrder = null;
 		instance.scale = Math.clamp(instance.scale, 0.5, 1.5);
 		instance.maxLines = Math.clamp(instance.maxLines, 1, 999);
 	}
